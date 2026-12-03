@@ -1,8 +1,6 @@
 name: Sync Hermes upstream
 
 on:
-  schedule:
-    - cron: '17 */6 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -14,53 +12,25 @@ jobs:
     runs-on: thinkie-autosync
     timeout-minutes: 20
     steps:
-      - name: Merge upstream main into iAdrian
+      - name: Prepare upstream candidate for review
         env:
-          UPSTREAM_SSH_KEY: ${{ secrets.HERMES_UPSTREAM_SSH_KEY }}
           DESTINATION_SSH_KEY: ${{ secrets.HERMES_SYNC_SSH_KEY }}
         run: |
           set -euo pipefail
-          test -n "${UPSTREAM_SSH_KEY:-}"
           test -n "${DESTINATION_SSH_KEY:-}"
           workdir="$(mktemp -d)"
           cleanup() { rm -rf "$workdir"; }
           trap cleanup EXIT
-          install -m 600 /dev/null "$workdir/upstream_key"
           install -m 600 /dev/null "$workdir/destination_key"
-          printf '%s\n' "$UPSTREAM_SSH_KEY" > "$workdir/upstream_key"
           printf '%s\n' "$DESTINATION_SSH_KEY" > "$workdir/destination_key"
-          upstream_ssh="ssh -i $workdir/upstream_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$workdir/known_hosts"
           destination_ssh="ssh -i $workdir/destination_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$workdir/known_hosts"
           GIT_SSH_COMMAND="$destination_ssh" git clone --branch iAdrian --single-branch git@ciolan.go.ro:iAdrian/hermes-agent.git "$workdir/repo"
           cd "$workdir/repo"
-          git remote add upstream git@ciolan.go.ro:github-mirrors/hermes-agent.git
-          GIT_SSH_COMMAND="$upstream_ssh" git fetch --no-tags upstream main
-
-          # The fork may carry Gitea automation only. Refuse source-tree drift
-          # before merging so local patches/reverts cannot become latent conflicts.
-          merge_base="$(git merge-base HEAD upstream/main)"
-          test -n "$merge_base"
-          unexpected_paths="$(git diff --name-only "$merge_base"..HEAD -- . ':!.gitea')"
-          if test -n "$unexpected_paths"; then
-            printf '%s\n' 'Refusing sync: fork-only changes exist outside .gitea:' >&2
-            printf '%s\n' "$unexpected_paths" >&2
-            exit 1
-          fi
-
-          git config user.name 'Hermes upstream autosync'
+          git remote add --no-tags -t main upstream https://github.com/NousResearch/hermes-agent.git
+          git fetch --no-tags upstream
+          git config user.name 'Hermes upstream sync'
           git config user.email 'autosync@ciolan.net'
           git merge --no-edit upstream/main
-
-          # A successful sync must reproduce upstream exactly outside .gitea.
-          if ! git diff --quiet upstream/main -- . ':!.gitea'; then
-            printf '%s\n' 'Refusing push: merged source tree differs from upstream outside .gitea.' >&2
-            git diff --name-status upstream/main -- . ':!.gitea' >&2
-            exit 1
-          fi
-
-          GIT_SSH_COMMAND="$destination_ssh" git push origin HEAD:iAdrian
-          local_sha="$(git rev-parse HEAD)"
-          remote_sha="$(GIT_SSH_COMMAND="$destination_ssh" git ls-remote origin refs/heads/iAdrian | awk '{print $1}')"
-          test -n "$remote_sha"
-          test "$local_sha" = "$remote_sha"
-          printf 'verified iAdrian=%s\n' "$remote_sha"
+          # Integration only: promotion to iAdrian is a separate reviewed step.
+          candidate="sync/upstream-$(git rev-parse --short=12 upstream/main)-$(git rev-parse --short=12 origin/iAdrian)"
+          GIT_SSH_COMMAND="$destination_ssh" git push origin "HEAD:refs/heads/$candidate"
